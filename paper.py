@@ -43,12 +43,27 @@ def api(method, path, **kw):
     return r.json() if r.text else None
 
 
-def prices(period="3y", adjusted=False):
+def download(names, since=None, **kw):
+    """Daily prices from Yahoo, tried again if some are missing. since: the year each name must go back to, or it stops.
+    One name at a time: on a new machine several at once can lock yfinance's cache file, and then a name comes back empty or too short."""
     import yfinance as yf
-    d = yf.download(FUNDS, period=period, auto_adjust=adjusted, progress=False)
+    for wait in (5, 15, 0):
+        d = yf.download(names, progress=False, threads=False, **kw)
+        first = d["Close"].reindex(columns=names).apply(lambda x: x.first_valid_index())
+        short = [s for s in names if pd.isna(first[s]) or since and first[s].year > since[s]]
+        if not short:
+            break
+        time.sleep(wait)
+    if short and since:
+        raise SystemExit(f"Not enough price history for {short}, so nothing was worked out.")
+    d.index = d.index.tz_localize(None).normalize()
+    return d
+
+
+def prices(period="3y", adjusted=False):
+    d = download(FUNDS, period=period, auto_adjust=adjusted)
     p = d["Close"].copy()
     p["TREND"] = d["Close" if adjusted else "Adj Close"]["SPY"]                    # the trend rule counts dividends, as in the tests
-    p.index = p.index.tz_localize(None).normalize()
     return p
 
 
@@ -209,10 +224,8 @@ def status(api=api, at="Close", closing=()):
     zone = lambda o: "UTC" if "/" in o["symbol"] else "America/New_York"          # the coins' day ends at midnight UTC
     f = pd.DataFrame([dict(day=pd.Timestamp(o["filled_at"]).tz_convert(zone(o)).tz_localize(None).normalize(), s=o["symbol"].replace("/", "-"),
                            n=float(o["filled_qty"]) * (1 if o["side"] == "buy" else -1), price=float(o["filled_avg_price"])) for o in done])
-    import yfinance as yf
     used, first = sorted(set(f.s) | {"SPY"}), f.day.min()
-    h = yf.download(used + ["^IRX"], start=str((first - pd.Timedelta(days=7)).date()), auto_adjust=False, actions=True, progress=False)
-    h.index = h.index.tz_localize(None).normalize()
+    h = download(used + ["^IRX"], start=str((first - pd.Timedelta(days=7)).date()), auto_adjust=False, actions=True)
     close, div = h["Close"].ffill()[first:], h["Dividends"].fillna(0)[first:]     # coins have weekends, funds do not
     bill = close["^IRX"].fillna(0) / 100
     n = f.pivot_table(index="day", columns="s", values="n", aggfunc="sum").reindex(close.index).fillna(0).cumsum()

@@ -15,11 +15,13 @@ The SPY rules decide on the daily bar and trade at the next open. The coins' day
 GitHub runs `go` by itself (.github/workflows/trades.yml). Keys: ALPACA_KEY and ALPACA_SECRET of the second paper account.
 Alpaca takes orders for the open from 7pm New York time the evening before until 9:28am, and for the close until 10 minutes before it.
 """
+from functools import cache
+
 import numpy as np
 import pandas as pd
 
 import paper
-from paper import CASH, TooLate, account_of, calendar, send
+from paper import CASH, TooLate, account_of, calendar, download, send
 
 COST = .0002
 COINS = ["BTC-USD", "ETH-USD"]                                                    # Yahoo's names. Alpaca says BTC/USD in orders and BTCUSD in positions
@@ -27,19 +29,14 @@ COINS = ["BTC-USD", "ETH-USD"]                                                  
 
 def bars():
     """SPY's daily bars since 1993 with dividends counted, UGA's closes, and the daily yield of bills."""
-    import yfinance as yf
-    d = yf.download(["SPY", "UGA", "^IRX"], start="1993-02-01", auto_adjust=True, progress=False)
-    d.index = d.index.tz_localize(None).normalize()
+    d = download(["SPY", "UGA", "^IRX"], {"SPY": 1993, "UGA": 2008, "^IRX": 1993}, start="1993-02-01", auto_adjust=True)
     b = d.xs("SPY", axis=1, level=1)[["Open", "High", "Low", "Close"]].dropna()
     return b.assign(UGA=d["Close"]["UGA"], bill=(d["Close"]["^IRX"] / 100 / 252).reindex(b.index).ffill().fillna(0))
 
 
 def coin_bars():
     """Opens and closes of the coins. Their days run from midnight to midnight UTC."""
-    import yfinance as yf
-    c = yf.download(COINS, start="2014-09-01", auto_adjust=True, progress=False)[["Open", "Close"]]
-    c.index = c.index.tz_localize(None).normalize()
-    return c
+    return download(COINS, {"BTC-USD": 2014, "ETH-USD": 2017}, start="2014-09-01", auto_adjust=True)[["Open", "Close"]]
 
 
 def switch(buy, sell):
@@ -204,10 +201,10 @@ def run(go=False, now=None, api=paper.api, d=None, c=None):
     day = now.tz_localize(None).normalize()
     equity, held = account_of(api, "T1", ["SPY", "UGA"] + [s.replace("-", "") for s in COINS])
     cal = calendar(api, day - pd.Timedelta(days=10), day + pd.Timedelta(days=21))
-    part, d, c = equity * (1 - CASH) / 5, bars() if d is None else d, coin_bars() if c is None else c
+    part, fund = equity * (1 - CASH) / 5, cache(lambda: bars() if d is None else d)
     print(f"Paper account: ${equity:,.0f}, a fifth for each rule")
     every, missed = {}, []
-    for work in (lambda: coin_orders(api, now, held, part, c), lambda: spy_orders(now, held, part, d, cal.index), lambda: petrol_orders(now, held, part, d, cal)):
+    for work in (lambda: coin_orders(api, now, held, part, coin_bars() if c is None else c), lambda: spy_orders(now, held, part, fund(), cal.index), lambda: petrol_orders(now, held, part, fund(), cal)):
         try:
             todo, trade, kind, price = work()
         except TooLate as e:                                                      # one rule that cannot go on does not stop the others
