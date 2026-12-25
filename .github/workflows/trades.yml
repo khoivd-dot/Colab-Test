@@ -1,0 +1,46 @@
+# Tries short-term rules on a second Alpaca PAPER account. Pretend money only: paper.py knows no other address.
+# Three tries per trading day, because GitHub can start late or skip one. A repeat changes nothing if the orders are already in.
+# To stop it: Actions > Paper trades > ... > Disable workflow. A failed run sends an email.
+name: Paper trades
+
+on:
+  schedule:                    # UTC, so New York times are winter / summer
+    - cron: "41 1 * * 2-5"     # 20:41 / 21:41 the evening before, Monday to Thursday
+    - cron: "23 11 * * 1-5"    # 06:23 / 07:23
+    - cron: "47 12 * * 1-5"    # 07:47 / 08:47
+  workflow_dispatch:
+    inputs:
+      what:
+        description: "look sends nothing, go sends the orders"
+        type: choice
+        options: [look, go]
+        default: look
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paper-trades
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ALPACA_KEY: ${{ secrets.TRADING_KEY }}
+      ALPACA_SECRET: ${{ secrets.TRADING_SECRET }}
+      WHAT: ${{ inputs.what || 'go' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - if: env.ALPACA_KEY == '' || env.ALPACA_SECRET == ''
+        run: echo "::warning::Nothing done. Add the secrets TRADING_KEY and TRADING_SECRET first."
+      - run: pip install -q -r requirements.txt
+      - name: Orders
+        if: env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py trades.py "$WHAT"
+      - name: Limits
+        if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py trades.py limits

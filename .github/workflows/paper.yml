@@ -1,0 +1,43 @@
+# Runs the paper portfolio on the Alpaca PAPER account. Pretend money only: paper.py knows no other address.
+# Three tries per trading day, because GitHub can start late or skip one. A repeat changes nothing if the orders are already in.
+# To stop it: Actions > Paper portfolio > ... > Disable workflow. A failed run sends an email.
+name: Paper portfolio
+
+on:
+  schedule:                    # UTC, so New York times are winter / summer
+    - cron: "17 1 * * 2-5"     # 20:17 / 21:17 the evening before, Monday to Thursday
+    - cron: "37 16 * * 1-5"    # 11:37 / 12:37, in time for days that close at 13:00
+    - cron: "13 19 * * 1-5"    # 14:13 / 15:13
+  workflow_dispatch:
+    inputs:
+      what:
+        description: "look sends nothing, go sends the orders"
+        type: choice
+        options: [look, go]
+        default: look
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paper-portfolio
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+      ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+      WHAT: ${{ inputs.what || 'go' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - if: env.ALPACA_KEY == '' || env.ALPACA_SECRET == ''
+        run: echo "::warning::Nothing done. Add the secrets ALPACA_KEY and ALPACA_SECRET first."
+      - run: pip install -q -r requirements.txt
+      - name: Orders
+        if: env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py paper.py "$WHAT"
