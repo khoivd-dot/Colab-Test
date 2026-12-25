@@ -95,11 +95,16 @@ def trades(want, held, price, equity, month_end):
     return out
 
 
+def calendar(api, a, b):
+    """Closing time of every trading day from a to b."""
+    return pd.Series({pd.Timestamp(c["date"]): pd.Timestamp(f'{c["date"]} {c["close"]}') for c in api("GET", "/calendar", params=dict(start=str(a.date()), end=str(b.date())))})
+
+
 def account_of(api, name, funds):
     """Equity and shares held. Stops if the keys belong to the other paper account."""
     if any(o["client_order_id"][:3] in {"P1-", "T1-"} - {name + "-"} for o in api("GET", "/orders", params=dict(status="all", limit=500))):
         raise SystemExit("These keys belong to the other paper account. Each account needs its own keys.")
-    held = {x["symbol"]: int(float(x["qty"])) for x in api("GET", "/positions")}
+    held = {x["symbol"]: float(x["qty"]) if x.get("asset_class") == "crypto" else int(float(x["qty"])) for x in api("GET", "/positions")}
     if set(held) - set(funds):
         raise SystemExit(f"This account also holds {sorted(set(held) - set(funds))}. Use a separate paper account for this portfolio.")
     return float(api("GET", "/account")["equity"]), held
@@ -112,9 +117,10 @@ def ready(now, trade):
 
 
 def send(api, todo, name, trade, auction, go, now):
-    """Puts the orders in for the open (opg) or close (cls) of that day, replacing earlier ones that differ. Returns what was refused."""
-    mine = lambda: [o for o in api("GET", "/orders", params=dict(status="open", limit=500)) if o["client_order_id"].startswith(name + "-")]
-    if {o["symbol"]: int(float(o["qty"])) * (1 if o["side"] == "buy" else -1) for o in mine() if o["client_order_id"].startswith(f"{name}-{trade.date()}-")} == todo:
+    """Puts the orders in for the open (opg) or close (cls) of that day, or for right now (gtc, coins only).
+    Replaces earlier ones of the same kind that differ. Returns what was refused."""
+    mine = lambda: [o for o in api("GET", "/orders", params=dict(status="open", limit=500)) if o["client_order_id"].startswith(name + "-") and o["time_in_force"] == auction]
+    if {o["symbol"]: float(o["qty"]) * (1 if o["side"] == "buy" else -1) for o in mine() if o["client_order_id"].startswith(f"{name}-{trade.date()}-")} == todo:
         print("These orders are already in." if todo else "No orders waiting.")
         return []
     if go and not ready(now, trade):
@@ -134,7 +140,7 @@ def send(api, todo, name, trade, auction, go, now):
     missed = []
     for s, n in sorted(todo.items(), key=lambda x: x[1] > 0):                     # sales first
         try:
-            api("POST", "/orders", json=dict(symbol=s, qty=str(abs(n)), side="buy" if n > 0 else "sell", type="market", time_in_force=auction, client_order_id=f"{name}-{trade.date()}-{s}-{int(time.time())}"))
+            api("POST", "/orders", json=dict(symbol=s, qty=str(abs(n)) if isinstance(n, int) else f"{abs(n):.9f}", side="buy" if n > 0 else "sell", type="market", time_in_force=auction, client_order_id=f"{name}-{trade.date()}-{s.replace('/', '')}-{int(time.time())}"))
         except RuntimeError as e:
             print("  NOT SENT", s, "|", e)
             missed.append(s)
@@ -146,8 +152,7 @@ def run(go=False, now=None, api=api, p=None, auctions=None):
     now = now or pd.Timestamp.now("America/New_York")
     day = now.tz_localize(None).normalize()
     equity, held = account_of(api, "P1", FUNDS)
-    cal = api("GET", "/calendar", params=dict(start=str((day - pd.Timedelta(days=10)).date()), end=str((day + pd.Timedelta(days=75)).date())))
-    cal = pd.Series({pd.Timestamp(c["date"]): pd.Timestamp(f'{c["date"]} {c["close"]}') for c in cal})
+    cal = calendar(api, day - pd.Timedelta(days=10), day + pd.Timedelta(days=75))
     trade, after = when(now, cal)
     p = prices() if p is None else p
     spy = p.TREND.dropna()
@@ -195,31 +200,34 @@ def main(run, status):
         raise SystemExit(f"Not sent: {missed}")
 
 
-def status(api=api, at="Close"):
-    """at: the official price the fills are compared with."""
+def status(api=api, at="Close", closing=()):
+    """at: the official price the fills are compared with. closing: symbols that trade at the close whatever `at` says."""
     done = [o for o in api("GET", "/orders", params=dict(status="all", limit=500)) if float(o["filled_qty"] or 0)]
     account = api("GET", "/account")
     if not done:
         return print("No filled orders yet.")
-    f = pd.DataFrame([dict(day=pd.Timestamp(o["filled_at"]).tz_convert("America/New_York").tz_localize(None).normalize(), s=o["symbol"],
+    zone = lambda o: "UTC" if "/" in o["symbol"] else "America/New_York"          # the coins' day ends at midnight UTC
+    f = pd.DataFrame([dict(day=pd.Timestamp(o["filled_at"]).tz_convert(zone(o)).tz_localize(None).normalize(), s=o["symbol"].replace("/", "-"),
                            n=float(o["filled_qty"]) * (1 if o["side"] == "buy" else -1), price=float(o["filled_avg_price"])) for o in done])
     import yfinance as yf
-    used = sorted(set(f.s) | {"SPY"})
-    h = yf.download(used + ["^IRX"], start=str(f.day.min().date()), auto_adjust=False, actions=True, progress=False)
+    used, first = sorted(set(f.s) | {"SPY"}), f.day.min()
+    h = yf.download(used + ["^IRX"], start=str((first - pd.Timedelta(days=7)).date()), auto_adjust=False, actions=True, progress=False)
     h.index = h.index.tz_localize(None).normalize()
-    close, div, bill = h["Close"], h["Dividends"].fillna(0), h["Close"]["^IRX"].ffill().fillna(0) / 100
+    close, div = h["Close"].ffill()[first:], h["Dividends"].fillna(0)[first:]     # coins have weekends, funds do not
+    bill = close["^IRX"].fillna(0) / 100
     n = f.pivot_table(index="day", columns="s", values="n", aggfunc="sum").reindex(close.index).fillna(0).cumsum()
     spent = (f.n * f.price).groupby(f.day).sum().reindex(close.index).fillna(0).cumsum()
-    cash = float(account["cash"]) + spent.iloc[-1] - spent
+    fees = -sum(float(a["net_amount"]) for a in api("GET", "/account/activities/CFEE", params=dict(page_size=100))) if any("-" in s for s in used) else 0   # Alpaca's cut of coin sales
+    cash = float(account["cash"]) + fees + spent.iloc[-1] - spent
     days = close.index.to_series().diff().dt.days.fillna(0)
     dividends = (n.shift().fillna(0) * div[n.columns]).sum().sum()
     interest = (cash.shift() * bill.shift() * days / 365).fillna(0).sum()
-    start, now = float(account["cash"]) + spent.iloc[-1], float(account["equity"]) + dividends + interest
+    start, now = float(account["cash"]) + fees + spent.iloc[-1], float(account["equity"]) + dividends + interest
     index = (close.SPY.iloc[-1] + div.SPY.iloc[1:].sum()) / close.SPY.iloc[0] - 1
-    off = [(x.price / h[at][x.s].get(x.day) - 1) * (1 if x.n > 0 else -1) for x in f.itertuples() if x.day in close.index]
-    print(f"Since {f.day.min().date()}: ${start:,.0f} is now ${now:,.0f} ({now / start - 1:+.2%}). SPY over the same time {index:+.2%}.")
+    f["off"] = [(x.price / h["Close" if x.s in closing else at][x.s].get(x.day, float("nan")) - 1) * (1 if x.n > 0 else -1) for x in f.itertuples()]
+    print(f"Since {first.date()}: ${start:,.0f} is now ${now:,.0f} ({now / start - 1:+.2%}). SPY over the same time {index:+.2%}.")
     print(f"That includes ${dividends:,.0f} of dividends and ${interest:,.0f} of interest on idle cash, which Alpaca leaves out.")
-    print(f"{len(f)} orders filled, on average {pd.Series(off).mean():+.3%} worse than the official {at.lower()} (minus is better).")
+    print(f"{len(f)} orders filled. How much worse than the official price (minus is better):", ", ".join(f"{s} {x.mean():+.3%} in {len(x)}" for s, x in f.groupby("s").off))
     return start, now, dividends, interest
 
 

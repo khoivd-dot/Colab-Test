@@ -1,33 +1,45 @@
 """Tries short-term rules on a second Alpaca PAPER account. Pretend money only.
 
-A third of the money each, all in SPY, decided on the daily bar and traded at the next open. The rest waits in cash.
-  Y1  buy after a close in the lowest fifth of the day's range, sell after a close in the highest fifth
-  Y3  above the 200-day average: buy after the lowest close in seven days, sell after the highest
-  N2  the learner: each January the best tenth of 528 short-term rules on all history so far, in equal parts
+A fifth of the money each. What a rule does not use waits in cash.
+  Y1    SPY: buy after a close in the lowest fifth of the day's range, sell after a close in the highest fifth
+  Y3    SPY above its 200-day average: buy after the lowest close in seven days, sell after the highest
+  N2    SPY, the learner: each January the best tenth of 528 short-term rules on all history so far, in equal parts
+  ST8   UGA, a petrol fund: buy at the close five trading days before a market holiday, sell at the last close before it
+  ST12  Bitcoin and Ether, half each: hold while above the price 28 days ago, less of it when prices swing a lot
+The SPY rules decide on the daily bar and trade at the next open. The coins' day ends at midnight UTC and they trade on the next run.
 
   python trades.py          shows what it would do. Sends nothing.
-  python trades.py go       sends the order for the next open. Running it again replaces it only if it changed.
+  python trades.py go       sends the orders. Running it again replaces only what changed.
   python trades.py status   results so far, for the account and for each rule.
 
 GitHub runs `go` by itself (.github/workflows/trades.yml). Keys: ALPACA_KEY and ALPACA_SECRET of the second paper account.
-Alpaca takes opening orders from 7pm New York time the evening before until 9:28am. This stops at 9:20.
+Alpaca takes orders for the open from 7pm New York time the evening before until 9:28am, and for the close until 10 minutes before it.
 """
 import numpy as np
 import pandas as pd
 
 import paper
-from paper import CASH, TooLate, account_of, send
+from paper import CASH, TooLate, account_of, calendar, send
 
 COST = .0002
+COINS = ["BTC-USD", "ETH-USD"]                                                    # Yahoo's names. Alpaca says BTC/USD in orders and BTCUSD in positions
 
 
 def bars():
-    """SPY's daily bars since 1993 with dividends counted, and the daily yield of bills."""
+    """SPY's daily bars since 1993 with dividends counted, UGA's closes, and the daily yield of bills."""
     import yfinance as yf
-    d = yf.download(["SPY", "^IRX"], start="1993-02-01", auto_adjust=True, progress=False)
+    d = yf.download(["SPY", "UGA", "^IRX"], start="1993-02-01", auto_adjust=True, progress=False)
     d.index = d.index.tz_localize(None).normalize()
     b = d.xs("SPY", axis=1, level=1)[["Open", "High", "Low", "Close"]].dropna()
-    return b.assign(bill=(d["Close"]["^IRX"] / 100 / 252).reindex(b.index).ffill().fillna(0))
+    return b.assign(UGA=d["Close"]["UGA"], bill=(d["Close"]["^IRX"] / 100 / 252).reindex(b.index).ffill().fillna(0))
+
+
+def coin_bars():
+    """Opens and closes of the coins. Their days run from midnight to midnight UTC."""
+    import yfinance as yf
+    c = yf.download(COINS, start="2014-09-01", auto_adjust=True, progress=False)[["Open", "Close"]]
+    c.index = c.index.tz_localize(None).normalize()
+    return c
 
 
 def switch(buy, sell):
@@ -112,6 +124,28 @@ def decide(d, year):
     return pd.DataFrame(dict(Y1=switch(weak(d) < .2, weak(d) > .8), Y3=switch((d.Close <= low7) & up, d.Close >= high7), N2=W[best(monthly(W, d), d, year)].mean(axis=1)))
 
 
+def petrol(days):
+    """UGA after the close of each trading day: 1 buy, 0 have none, empty: keep what is there. A weekday that is missing is a holiday."""
+    back = days.searchsorted(pd.bdate_range(days[0], days[-1]).difference(days))  # the first trading day after each holiday
+    x = pd.Series(0.0, days)
+    for n in (4, 3, 2, 5):
+        i = back - n
+        x.iloc[i[i >= 0]] = 1 if n == 5 else np.nan
+    return x
+
+
+def coin_shares(p):
+    """Share of its own money in each coin after each daily close p: half each while above the price 28 days ago, sized for 25% yearly swings."""
+    live = p.shift(28).notna()
+    vol = p.pct_change(fill_method=None).rolling(90, min_periods=60).std() * 365 ** .5
+    aim = ((p > p.shift(28)) * live.div(live.sum(axis=1), axis=0) * (.25 / vol).clip(upper=1)).where(vol["BTC-USD"].notna()).dropna(how="all").fillna(0)
+    out, now = [], np.zeros(len(COINS))
+    for x in aim.values:                                                          # small changes are not worth the fee
+        now = np.where((x == 0) | (np.abs(x - now) > .05), x, now)
+        out.append(now)
+    return pd.DataFrame(out, aim.index, aim.columns)
+
+
 def when(now, days):
     """The trading day whose open the order reaches, and the last finished trading day."""
     now = now.tz_localize(None)
@@ -122,41 +156,107 @@ def when(now, days):
     return days[days > done[-1]][0], done[-1]
 
 
-def run(go=False, now=None, api=paper.api, d=None):
-    now = now or pd.Timestamp.now("America/New_York")
-    equity, held = account_of(api, "T1", ["SPY"])
-    day = now.tz_localize(None).normalize()
-    days = pd.DatetimeIndex([c["date"] for c in api("GET", "/calendar", params=dict(start=str((day - pd.Timedelta(days=10)).date()), end=str((day + pd.Timedelta(days=10)).date())))])
+def coin_orders(api, now, held, part, c):
+    if api("GET", "/account")["crypto_status"] != "ACTIVE":
+        raise SystemExit("Coins are not switched on for this account.")
+    done = now.tz_convert("UTC").tz_localize(None).normalize() - pd.Timedelta(days=1)
+    p = c["Close"][:done]
+    last = p.dropna().index[-1]
+    if last == done - pd.Timedelta(days=1):
+        raise TooLate("Yesterday's coin prices are not out yet. The next run picks it up.")
+    if last != done:
+        raise SystemExit(f"Prices stop at {last.date()} and {done.date()} is needed, so no coins were worked out.")
+    want, price, todo = coin_shares(p).iloc[-1], p.iloc[-1], {}
+    print(f"COINS | prices up to {done.date()} | wanted:", ", ".join(f"{s[:3]} {want[s]:.0%}" for s in COINS))
+    for s in COINS:
+        have = held.get(s.replace("-", ""), 0)
+        n = round(want[s] * part / price[s] - have, 6) if want[s] else -np.floor(round(have * 1e9, 3)) / 1e9   # nine decimals, never rounded up
+        if abs(n) * price[s] > (.05 * part if want[s] else 10):                   # Alpaca takes no coin orders under $10
+            todo[s.replace("-", "/")] = float(n)
+    return todo, now.tz_localize(None).normalize(), "gtc", price.rename(lambda s: s.replace("-", "/"))
+
+
+def spy_orders(now, held, part, d, days):
     trade, done = when(now, days)
-    d = (bars() if d is None else d)[:done]
+    d = d[:done]
     if d.index[-1] != done:
-        raise SystemExit(f"Prices stop at {d.index[-1].date()} and {done.date()} is needed, so nothing was worked out.")
-    want = decide(d, trade.year).iloc[-1]
-    price, have = d.Close.iloc[-1], held.get("SPY", 0)
-    n = int(want.mean() * equity * (1 - CASH) / price) - have
-    small = abs(n) * price < .02 * equity and want.mean() > 0                     # not worth a trade
-    todo = {"SPY": n} if n and not small else {}
-    print(f"Paper account: ${equity:,.0f}, holds {have} SPY | bar of {done.date()} | order for the open of {trade.date()}")
-    print("wanted in SPY:", ", ".join(f"{k} {x:.0%}" for k, x in want.items()), f"| together {want.mean():.0%} of the account")
-    print("  " + (f"{'buy' if n > 0 else 'sell'} {abs(n):,} SPY about ${abs(n) * price:,.0f}" if todo else "nothing to change"))
-    return todo, send(api, todo, "T1", trade, "opg", go, now)
+        raise SystemExit(f"Prices stop at {d.index[-1].date()} and {done.date()} is needed, so nothing was worked out for SPY.")
+    want, price, have = decide(d, trade.year).iloc[-1], d.Close.iloc[-1], held.get("SPY", 0)
+    print(f"SPY | holds {have} | bar of {done.date()} | order for the open of {trade.date()} | wanted:", ", ".join(f"{k} {x:.0%}" for k, x in want.items()))
+    n = int(want.sum() * part / price) - have
+    small = abs(n) * price < .1 * part and want.sum() > 0                         # not worth a trade
+    return {"SPY": n} if n and not small else {}, trade, "opg", {"SPY": price}
 
 
-def status(api=paper.api, d=None):
-    out = paper.status(api, at="Open")
+def petrol_orders(now, held, part, d, cal):
+    trade, _ = paper.when(now, cal)
+    x, have, p = petrol(cal.index)[trade], held.get("UGA", 0), d.UGA[d.index < now.tz_localize(None).normalize()].dropna()
+    print(f"UGA | holds {have} | order for the close of {trade.date()} | wanted:", "as it is" if np.isnan(x) else "a fifth" if x else "none")
+    need = cal.index[cal.index < now.tz_localize(None).normalize()][-1]
+    if x == 1 and not have and p.index[-1] != need:
+        raise SystemExit(f"Prices stop at {p.index[-1].date()} and {need.date()} is needed, so nothing was worked out for UGA.")
+    n = -have if x == 0 else int(part / p.iloc[-1]) if x == 1 and not have else 0
+    return {"UGA": n} if n else {}, trade, "cls", {"UGA": p.iloc[-1]}
+
+
+def run(go=False, now=None, api=paper.api, d=None, c=None):
+    now = now or pd.Timestamp.now("America/New_York")
+    day = now.tz_localize(None).normalize()
+    equity, held = account_of(api, "T1", ["SPY", "UGA"] + [s.replace("-", "") for s in COINS])
+    cal = calendar(api, day - pd.Timedelta(days=10), day + pd.Timedelta(days=21))
+    part, d, c = equity * (1 - CASH) / 5, bars() if d is None else d, coin_bars() if c is None else c
+    print(f"Paper account: ${equity:,.0f}, a fifth for each rule")
+    every, missed = {}, []
+    for work in (lambda: coin_orders(api, now, held, part, c), lambda: spy_orders(now, held, part, d, cal.index), lambda: petrol_orders(now, held, part, d, cal)):
+        try:
+            todo, trade, kind, price = work()
+        except TooLate as e:                                                      # one rule that cannot go on does not stop the others
+            print(e)
+            continue
+        except SystemExit as e:
+            print(e)
+            missed.append(str(e))
+            continue
+        for s, n in todo.items():
+            print(f"  {'buy' if n > 0 else 'sell'} {abs(n):,} {s} about ${abs(n) * price[s]:,.0f}")
+        missed += send(api, todo, "T1", trade, kind, go, now)
+        every |= todo
+    return every, missed
+
+
+def status(api=paper.api, d=None, c=None):
+    out = paper.status(api, at="Open", closing=["UGA"])
     if not out:
         return
     first = min(pd.Timestamp(o["filled_at"]) for o in api("GET", "/orders", params=dict(status="all", limit=500)) if float(o["filled_qty"] or 0)).tz_convert("America/New_York").tz_localize(None).normalize()
-    d = bars() if d is None else d
+    d, c = bars() if d is None else d, coin_bars() if c is None else c
     w = pd.concat([decide(d[:f"{y}-12"], y).shift(1).loc[str(y)] for y in range(first.year, d.index[-1].year + 1)])[first:]
     r = w.mul(d.Open.shift(-1) / d.Open - 1, axis=0) + (1 - w).mul(d.bill, axis=0) - COST * w.diff().abs().fillna(0)
-    total = (1 + r.dropna()).cumprod()
-    limit = dict(Y1=16, Y3=11, N2=9)                                              # worst falls in the backtests, both measured at month-ends
-    total = total.groupby(total.index.to_period("M")).last()
-    for k in w:
-        fall = 100 * (1 - total[k] / total[k].cummax().clip(lower=1)).max() if len(total) else 0
-        print(f"{k}: {total[k].iloc[-1] - 1 if len(total) else 0:+.2%} by calculation, worst fall at month-ends {fall:.1f}% (out at {limit[k]}%)" + ("  <-- PAST ITS LIMIT" if fall > limit[k] else ""))
+    rules = {k: r[k] for k in r}
+    days = calendar(api, first, d.index[-1] + pd.Timedelta(days=21)).index
+    rules["ST8"] = petrol_returns(petrol(days).ffill().fillna(0).reindex(d.index).fillna(0), d)[first:]
+    rules["ST12"] = coin_returns(coin_shares(c["Close"]), c, d.bill)[first:]
+    limit = dict(Y1=16, Y3=11, N2=9, ST8=18, ST12=19)                             # worst falls in the backtests, both measured at month-ends
+    for k, x in rules.items():
+        total = (1 + x.dropna()).cumprod()
+        total = total.groupby(total.index.to_period("M")).last()
+        fall = 100 * (1 - total / total.cummax().clip(lower=1)).max() if len(total) else 0
+        print(f"{k}: {total.iloc[-1] - 1 if len(total) else 0:+.2%} by calculation, worst fall at month-ends {fall:.1f}% (out at {limit[k]}%)" + ("  <-- PAST ITS LIMIT" if fall > limit[k] else ""))
     return out
+
+
+def petrol_returns(w, d):
+    """Daily returns after costs of holding share w of UGA from each close to the next."""
+    w = w.shift(1).fillna(0)
+    return w * d.UGA.pct_change(fill_method=None).fillna(0) + (1 - w) * d.bill - .001 * w.diff().abs().fillna(0)
+
+
+def coin_returns(w, c, bill):
+    """Daily returns after costs of the coins. What is wanted at a close is held from the next day's open to the open after."""
+    w = w.shift(1).dropna()
+    move, idle = (c["Open"].shift(-1) / c["Open"] - 1).reindex(w.index), (bill * 252 / 365).reindex(w.index, method="ffill").fillna(0)
+    r = (w * move.fillna(0)).sum(axis=1) + (1 - w.sum(axis=1)) * idle - .003 * w.diff().abs().sum(axis=1)
+    return r[move["BTC-USD"].notna()]
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ SAFE = re.compile("|".join([
     f"Prices stop at {DAY}", f"Auction dates stop at {DAY}", "Not enough price history", "bond funds can be traded, so nothing was worked out", "No price for",
     "These orders are already in", "No orders waiting", "Nothing sent yet", "Nothing sent", "Earlier orders are still being cancelled",
     "orders sent to the paper account", "NOT SENT", "PAST ITS LIMIT", "No filled orders yet",
+    "Coins are not switched on for this account", "Yesterday's coin prices are not out yet",
     r"Alpaca said \d{3}", r"\b\w+(?:Error|Timeout|Exception)\b", r"\w+\.py\", line \d+"]))
 
 

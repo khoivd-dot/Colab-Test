@@ -1,13 +1,14 @@
 # Tries short-term rules on a second Alpaca PAPER account. Pretend money only: paper.py knows no other address.
-# Three tries per trading day, because GitHub can start late or skip one. A repeat changes nothing if the orders are already in.
+# Three tries a day, because GitHub can start late or skip one. A repeat changes nothing if the orders are already in.
+# Weekends too: coins never close. The first run comes after their day ends at midnight UTC. Orders for funds wait for the evening before.
 # To stop it: Actions > Paper trades > ... > Disable workflow. A failed run sends an email.
 name: Paper trades
 
 on:
   schedule:                    # UTC, so New York times are winter / summer
-    - cron: "41 1 * * 2-5"     # 20:41 / 21:41 the evening before, Monday to Thursday
-    - cron: "23 11 * * 1-5"    # 06:23 / 07:23
-    - cron: "47 12 * * 1-5"    # 07:47 / 08:47
+    - cron: "41 1 * * *"       # 20:41 / 21:41 the evening before
+    - cron: "23 11 * * *"      # 06:23 / 07:23
+    - cron: "47 12 * * *"      # 07:47 / 08:47
   workflow_dispatch:
     inputs:
       what:
