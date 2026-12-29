@@ -2,7 +2,7 @@
 Balances, holdings, orders and Alpaca's own error texts never get through. To see those, run the scripts on Colab or look in Alpaca.
 
   python quiet.py paper.py look | go
-  python quiet.py trades.py look | go | limits      limits fails if a rule has fallen past its limit, so GitHub sends an email
+  python quiet.py trades.py look | go | limits      limits fails if a rule has fallen past its limit or could not be checked, so GitHub sends an email
 """
 import re
 import subprocess
@@ -31,4 +31,4 @@ if __name__ == "__main__":
     found = phrases(r.stdout)
     print("\n".join(found) or "Done.")
     print("finished normally" if r.returncode == 0 else "stopped early")
-    raise SystemExit("PAST ITS LIMIT" in found if word == "limits" else r.returncode)
+    raise SystemExit(r.returncode or word == "limits" and "PAST ITS LIMIT" in found)

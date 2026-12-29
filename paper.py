@@ -177,7 +177,7 @@ def run(go=False, now=None, api=api, p=None, auctions=None):
     w = holdings(cal.index, spy, auction_days(live=True) if auctions is None else auctions)
     if w.loc[after].isna().any():
         raise SystemExit("Not enough price history for the trend rule, so nothing was worked out.")
-    munis = [m for m in MUNI if tradable(api, m)] if w.loc[after].MUNI else []
+    munis = [m for m in MUNI if last[m] > 0 and tradable(api, m)] if w.loc[after].MUNI else []
     if w.loc[after].MUNI and len(munis) < len(MUNI) / 2:
         raise SystemExit(f"Only {len(munis)} of the {len(MUNI)} bond funds can be traded, so nothing was worked out.")
     want, month_end = target(w.loc[after], munis), after.month != trade.month
