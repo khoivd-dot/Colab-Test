@@ -1,0 +1,53 @@
+# Tries twelve more rules on a third Alpaca PAPER account. Pretend money only: paper.py knows no other address.
+# Three tries the evening before each weekday, because GitHub has started up to 10 hours late and orders must be in by 9:20. A repeat changes nothing if the orders are already in.
+# After 20:00, because the Bitcoin day that one rule needs ends at midnight UTC. Until the secrets are there it only checks that the prices load.
+# To stop it: Actions > Paper trials > ... > Disable workflow. A failed run sends an email.
+name: Paper trials
+
+on:
+  schedule:                    # New York time, summer and winter. Alpaca takes orders for the next day from 19:00
+    - cron: "29 20 * * 0-4"
+      timezone: "America/New_York"
+    - cron: "47 21 * * 0-4"
+      timezone: "America/New_York"
+    - cron: "19 23 * * 0-4"
+      timezone: "America/New_York"
+  workflow_dispatch:
+    inputs:
+      what:
+        description: "look sends nothing, go sends the orders"
+        type: choice
+        options: [look, go]
+        default: look
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paper-trials
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ALPACA_KEY: ${{ secrets.TRIALS_KEY }}
+      ALPACA_SECRET: ${{ secrets.TRIALS_SECRET }}
+      WHAT: ${{ inputs.what || 'go' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - if: env.ALPACA_KEY == '' || env.ALPACA_SECRET == ''
+        run: echo "::warning::Nothing done. Add the secrets TRIALS_KEY and TRIALS_SECRET first."
+      - run: pip install -q -r requirements.txt
+      - name: Prices
+        if: env.ALPACA_KEY == '' || env.ALPACA_SECRET == ''
+        run: python -c "import trials; raw, a = trials.bars(); trials.weights(a, raw.index.to_series().shift(-1).ffill()); print('prices up to', raw.index[-1].date())"
+      - name: Orders
+        if: env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py trials.py "$WHAT"
+      - name: Fills
+        if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py trials.py fills

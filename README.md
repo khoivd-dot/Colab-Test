@@ -1,16 +1,16 @@
 # Paper trading
 
-Runs two Alpaca **paper** accounts by itself. Pretend money only: the code knows no other address than Alpaca's paper one. Not investment advice.
+Runs three Alpaca **paper** accounts by itself. Pretend money only: the code knows no other address than Alpaca's paper one. Not investment advice.
 
-| | Investing account | Trading account |
-|---|---|---|
-| Code | [`paper.py`](paper.py), rules in [`portfolio.py`](portfolio.py) | [`trades.py`](trades.py) |
-| Holds | US and foreign shares, Treasuries, municipal bond funds | SPY, a petrol fund around holidays, Bitcoin and Ether |
-| Orders | at the close | SPY at the open, the petrol fund at the close, coins at any time |
-| Schedule | [`paper.yml`](.github/workflows/paper.yml) | [`trades.yml`](.github/workflows/trades.yml) |
-| Secrets | `ALPACA_KEY`, `ALPACA_SECRET` | `TRADING_KEY`, `TRADING_SECRET` |
+| | Investing account | Trading account | Trials account |
+|---|---|---|---|
+| Code | [`paper.py`](paper.py), rules in [`portfolio.py`](portfolio.py) | [`trades.py`](trades.py) | [`trials.py`](trials.py) |
+| Holds | US and foreign shares, Treasuries, municipal bond funds | SPY, a petrol fund around holidays, Bitcoin and Ether | Twelve unproven rules on index, sector, country, bond, gold and Bitcoin funds |
+| Orders | at the close | SPY at the open, the petrol fund at the close, coins at any time | at the open |
+| Schedule | [`paper.yml`](.github/workflows/paper.yml) | [`trades.yml`](.github/workflows/trades.yml) | [`trials.yml`](.github/workflows/trials.yml) |
+| Secrets | `ALPACA_KEY`, `ALPACA_SECRET` | `TRADING_KEY`, `TRADING_SECRET` | `TRIALS_KEY`, `TRIALS_SECRET` |
 
-- **Keys** go in Settings > Secrets and variables > Actions, never in a file. Without them a run does nothing.
+- **Keys** go in Settings > Secrets and variables > Actions, never in a file. Without them a run sends nothing.
 - **The logs are public**, so [`quiet.py`](quiet.py) prints only fixed phrases: no balances, holdings or orders. Those are in Alpaca.
 - **A run stops** when prices are missing or old, or when the keys belong to the other account. It never sends the same order twice.
 - **To try it without sending anything:** Actions > the workflow > Run workflow > `look`.
