@@ -11,7 +11,7 @@ On Google Colab, `python portfolio.py` prints what it holds now and the next cha
 import pandas as pd
 import requests
 
-MUNI = "NUV NAD NEA NVG NZF MYI MQY VKQ VGM VMO KTF EIM PML LEO DSM MUA".split()        # those that still have prices
+MUNI = "NUV NAD NEA NVG NZF MYI MQY VKQ VGM VMO EIM PML LEO DSM MUA".split()        # those that still have prices
 AUCTIONS = ("https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/auctions_query"
             "?filter=security_type:eq:Bond,original_security_term:eq:30-Year,inflation_index_security:eq:No,auction_date:gte:1979-01-01&fields=auction_date&sort=auction_date&page[size]=10000")
 
