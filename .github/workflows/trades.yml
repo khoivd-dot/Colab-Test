@@ -48,3 +48,6 @@ jobs:
       - name: Limits
         if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
         run: python quiet.py trades.py limits
+      - name: Latest orders
+        if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py fills.py look
