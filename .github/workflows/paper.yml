@@ -44,3 +44,6 @@ jobs:
       - name: Orders
         if: env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
         run: python quiet.py paper.py "$WHAT"
+      - name: Fills
+        if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py fills.py look
