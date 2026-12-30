@@ -51,3 +51,6 @@ jobs:
       - name: Fills
         if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
         run: python quiet.py trials.py fills
+      - name: Latest orders
+        if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
+        run: python quiet.py fills.py look

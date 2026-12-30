@@ -34,7 +34,9 @@ FUNDS = [s for s in SINCE if s not in ("BTC-USD", "^IRX")]
 
 def bars():
     """Daily bars since 1993 on SPY's trading days: raw Open and Close, and all four prices with dividends counted."""
-    d = paper.download(list(SINCE), SINCE, start="1993-02-01", auto_adjust=False)
+    d = paper.download(list(SINCE), SINCE, start="1993-02-01", auto_adjust=False).copy()
+    for f in ("Close", "Adj Close"):                                              # Yahoo leaves Bitcoin's last day empty for some hours. The next day opens at the same moment
+        d[(f, "BTC-USD")] = d[(f, "BTC-USD")].fillna(d[("Open", "BTC-USD")].shift(-1))
     d = d[d["Close"]["SPY"].notna()]
     k = d["Adj Close"] / d["Close"]
     return d[["Open", "Close"]], {f: d[f] * k for f in ("Open", "High", "Low", "Close")}
