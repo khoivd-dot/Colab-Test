@@ -117,7 +117,7 @@ def run(go=False, now=None, api=paper.api, d=None):
     print(f"Paper account: ${equity:,.0f} | bar of {done.date()} | order for the open of {trade.date()}")
     for s, n in todo.items():
         print(f"  {'buy' if n > 0 else 'sell'} {abs(n):,} {s} about ${abs(n) * raw['Close'][s].iloc[-1]:,.0f}")
-    return todo, paper.send(api, todo, "X1", trade, "opg", go, now)
+    return todo, paper.send(api, todo, "X1", trade, "open", go, now)
 
 
 def status(api=paper.api, raw=None):
@@ -134,4 +134,4 @@ def status(api=paper.api, raw=None):
 
 
 if __name__ == "__main__":
-    paper.main(run, lambda: len(status() or []))
+    paper.main(run, lambda: status() is None)

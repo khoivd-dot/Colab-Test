@@ -6,7 +6,7 @@ Runs three Alpaca **paper** accounts by itself. Pretend money only: the code kno
 |---|---|---|---|
 | Code | [`paper.py`](paper.py), rules in [`portfolio.py`](portfolio.py) | [`trades.py`](trades.py) | [`trials.py`](trials.py) |
 | Holds | US and foreign shares, Treasuries, municipal bond funds | SPY, a petrol fund around holidays, Bitcoin and Ether | Twelve unproven rules on index, sector, country, bond, gold and Bitcoin funds |
-| Orders | at the close | SPY at the open, the petrol fund at the close, coins at any time | at the open |
+| Orders | in the last 20 minutes | SPY from the open, the petrol fund in the last 20 minutes, coins at any time | from the open |
 | Schedule | [`paper.yml`](.github/workflows/paper.yml) | [`trades.yml`](.github/workflows/trades.yml) | [`trials.yml`](.github/workflows/trials.yml) |
 | Secrets | `ALPACA_KEY`, `ALPACA_SECRET` | `TRADING_KEY`, `TRADING_SECRET` | `TRIALS_KEY`, `TRIALS_SECRET` |
 

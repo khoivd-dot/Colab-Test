@@ -1,5 +1,6 @@
 # Tries short-term rules on a second Alpaca PAPER account. Pretend money only: paper.py knows no other address.
 # Three tries every evening, because GitHub has started up to 10 hours late and SPY orders must be in by 9:20. A repeat changes nothing if the orders are already in.
+# The two morning runs are for the petrol fund: on its days they wait until 20 minutes before the close.
 # Weekends too: coins never close. The first run comes after their day ends at midnight UTC. Orders for funds wait for the evening before.
 # To stop it: Actions > Paper trades > ... > Disable workflow. A failed run sends an email.
 name: Paper trades
@@ -12,6 +13,10 @@ on:
       timezone: "America/New_York"
     - cron: "7 23 * * *"
       timezone: "America/New_York"
+    - cron: "23 3 * * 1-5"
+      timezone: "America/New_York"
+    - cron: "37 6 * * 1-5"
+      timezone: "America/New_York"
   workflow_dispatch:
     inputs:
       what:
@@ -22,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  actions: write               # to start the run that goes on waiting
 
 concurrency:
   group: paper-trades
@@ -29,7 +35,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 330
     env:
       ALPACA_KEY: ${{ secrets.TRADING_KEY }}
       ALPACA_SECRET: ${{ secrets.TRADING_SECRET }}
@@ -43,8 +49,14 @@ jobs:
         run: echo "::warning::Nothing done. Add the secrets TRADING_KEY and TRADING_SECRET first."
       - run: pip install -q -r requirements.txt
       - name: Orders
+        id: orders
         if: env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
         run: python quiet.py trades.py "$WHAT"
+      - name: Take over
+        if: steps.orders.outputs.again == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run trades.yml --ref main -f what=go
       - name: Limits
         if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
         run: python quiet.py trades.py limits

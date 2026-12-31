@@ -13,7 +13,8 @@ The SPY rules decide on the daily bar and trade at the next open. The coins' day
   python trades.py status   results so far, for the account and for each rule.
 
 GitHub runs `go` by itself (.github/workflows/trades.yml). Keys: ALPACA_KEY and ALPACA_SECRET of the second paper account.
-Alpaca takes orders for the open from 7pm New York time the evening before until 9:28am, and for the close until 10 minutes before it.
+Orders are ordinary market orders that work all day, because paper accounts do not imitate the auctions: those for the open are sent the evening before,
+those for the close 20 minutes before it.
 """
 from functools import cache
 
@@ -182,7 +183,7 @@ def spy_orders(now, held, part, d, days):
     print(f"SPY | holds {have} | bar of {done.date()} | order for the open of {trade.date()} | wanted:", ", ".join(f"{k} {x:.0%}" for k, x in want.items()))
     n = int(want.sum() * part / price) - have
     small = abs(n) * price < .1 * part and want.sum() > 0                         # not worth a trade
-    return {"SPY": n} if n and not small else {}, trade, "opg", {"SPY": price}
+    return {"SPY": n} if n and not small else {}, trade, "open", {"SPY": price}
 
 
 def petrol_orders(now, held, part, d, cal):
@@ -193,7 +194,7 @@ def petrol_orders(now, held, part, d, cal):
     if x == 1 and not have and p.index[-1] != need:
         raise SystemExit(f"Prices stop at {p.index[-1].date()} and {need.date()} is needed, so nothing was worked out for UGA.")
     n = -have if x == 0 else int(part / p.iloc[-1]) if x == 1 and not have else 0
-    return {"UGA": n} if n else {}, trade, "cls", {"UGA": p.iloc[-1]}
+    return {"UGA": n} if n else {}, trade, "close", {"UGA": p.iloc[-1]}
 
 
 def run(go=False, now=None, api=paper.api, d=None, c=None):
@@ -203,7 +204,7 @@ def run(go=False, now=None, api=paper.api, d=None, c=None):
     cal = calendar(api, day - pd.Timedelta(days=10), day + pd.Timedelta(days=21))
     part, fund = equity * (1 - CASH) / 5, cache(lambda: bars() if d is None else d)
     print(f"Paper account: ${equity:,.0f}, a fifth for each rule")
-    every, missed = {}, []
+    every, missed, wait = {}, [], None
     for work in (lambda: coin_orders(api, now, held, part, coin_bars() if c is None else c), lambda: spy_orders(now, held, part, fund(), cal.index), lambda: petrol_orders(now, held, part, fund(), cal)):
         try:
             todo, trade, kind, price = work()
@@ -216,8 +217,13 @@ def run(go=False, now=None, api=paper.api, d=None, c=None):
             continue
         for s, n in todo.items():
             print(f"  {'buy' if n > 0 else 'sell'} {abs(n):,} {s} about ${abs(n) * price[s]:,.0f}")
-        missed += send(api, todo, "T1", trade, kind, go, now)
         every |= todo
+        try:
+            missed += send(api, todo, "T1", trade, kind, go, now, cal.get(trade))
+        except paper.Wait as e:
+            wait = e
+    if wait and not missed:
+        raise wait
     return every, missed
 
 
