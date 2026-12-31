@@ -1,12 +1,12 @@
 """Runs the paper portfolio (portfolio.py) on an Alpaca PAPER account. Pretend money only: the address below is the paper one.
 
   %run paper.py          shows what it would do and when to run it next. Sends nothing.
-  %run paper.py go       sends the orders for the next closing auction. Running it again replaces them.
+  %run paper.py go       sends the orders for today's close, 20 minutes before it. On GitHub it waits for that moment.
   %run paper.py status   results so far, with the dividends and interest that paper accounts leave out.
 
-GitHub runs `go` by itself three times per trading day (.github/workflows/paper.yml). By hand on Colab it works the same.
+GitHub runs `go` by itself three times per trading day (.github/workflows/paper.yml).
 Use a paper account that holds nothing else. Keys, named ALPACA_KEY and ALPACA_SECRET: GitHub's or Colab's secrets, never in a file.
-Alpaca takes closing orders from 7pm New York time the evening before until 10 minutes before the close. This stops 15 minutes before.
+Orders are ordinary market orders that work until the close. Paper accounts do not imitate the auctions: opening and closing auction orders there mostly expire unfilled.
 """
 import os
 import sys
@@ -19,11 +19,18 @@ from portfolio import MUNI, auction_days, holdings
 
 URL = "https://paper-api.alpaca.markets/v2"
 FUNDS = ["SPY", "EFA", "TLT"] + MUNI
+LONGEST = 5 * 3600                                                                # seconds one run may wait. GitHub stops a job after 6 hours
 CASH = .005                                                                       # kept back, so a price move before the close cannot cause borrowing
 
 
 class TooLate(Exception):
     """Nothing wrong: the next run picks it up."""
+
+
+class Wait(Exception):
+    """Nothing wrong: the orders are ready but it is too early to send them."""
+    def __init__(self, until):
+        self.until = until
 
 
 def key(name):
@@ -71,11 +78,10 @@ def when(now, cal):
     """The trading day whose close these orders reach, and the one after. cal: closing time by trading day."""
     today = now.tz_localize(None).normalize()
     if today in cal.index:
-        cutoff = cal[today] - pd.Timedelta(minutes=15)
-        if now.tz_localize(None) < cutoff:
+        if now.tz_localize(None) < cal[today] - pd.Timedelta(minutes=2):
             return today, cal.index[cal.index > today][0]
         if now.hour < 19:
-            raise TooLate(f"Too late for today's close ({cutoff:%H:%M} New York time). Alpaca takes orders for the next one from 19:00 New York time.")
+            raise TooLate("Too late for today's close.")
     later = cal.index[cal.index > today]
     return later[0], later[1]
 
@@ -126,20 +132,23 @@ def account_of(api, name, funds):
 
 
 def ready(now, trade):
-    """Alpaca takes auction orders on the day itself or from 19:00 the evening before. Over weekends and holidays: wait."""
+    """Orders for the open can wait at Alpaca from 19:00 the evening before. Over weekends and holidays: wait."""
     days = (trade - now.tz_localize(None).normalize()).days
     return days == 0 or days == 1 and now.hour >= 19
 
 
-def send(api, todo, name, trade, auction, go, now):
-    """Puts the orders in for the open (opg) or close (cls) of that day, or for right now (gtc, coins only).
+def send(api, todo, name, trade, kind, go, now, close=None):
+    """Puts the orders in for the open or the close of that day, or for right now (gtc, coins only). close: when that day's market closes.
     Replaces earlier ones of the same kind that differ. Returns what was refused."""
-    mine = lambda: [o for o in api("GET", "/orders", params=dict(status="open", limit=500)) if o["client_order_id"].startswith(name + "-") and o["time_in_force"] == auction]
+    mine = lambda: [o for o in api("GET", "/orders", params=dict(status="open", limit=500)) if o["client_order_id"].startswith(name + "-") and f"-{kind}-" in o["client_order_id"]]
     if {o["symbol"]: float(o["qty"]) * (1 if o["side"] == "buy" else -1) for o in mine() if o["client_order_id"].startswith(f"{name}-{trade.date()}-")} == todo:
         print("These orders are already in." if todo else "No orders waiting.")
         return []
-    if go and not ready(now, trade):
-        print("Nothing sent yet. Alpaca takes these orders from 19:00 New York time the evening before, so the next run does it.")
+    early = kind == "close" and now.tz_localize(None) < close - pd.Timedelta(minutes=20)
+    if go and early and ready(now, trade) and trade == now.tz_localize(None).normalize():
+        raise Wait((close - pd.Timedelta(minutes=20)).tz_localize("America/New_York"))
+    if go and (early or not ready(now, trade)):
+        print("Nothing sent yet. It is too early, so a later run does it.")
         return []
     if not go:
         print("Nothing sent. Run it with `go` to send these." if todo else "Nothing sent. Orders from an earlier run are still waiting.")
@@ -155,7 +164,7 @@ def send(api, todo, name, trade, auction, go, now):
     missed = []
     for s, n in sorted(todo.items(), key=lambda x: x[1] > 0):                     # sales first
         try:
-            api("POST", "/orders", json=dict(symbol=s, qty=str(abs(n)) if isinstance(n, int) else f"{abs(n):.9f}", side="buy" if n > 0 else "sell", type="market", time_in_force=auction, client_order_id=f"{name}-{trade.date()}-{s.replace('/', '')}-{int(time.time())}"))
+            api("POST", "/orders", json=dict(symbol=s, qty=str(abs(n)) if isinstance(n, int) else f"{abs(n):.9f}", side="buy" if n > 0 else "sell", type="market", time_in_force="gtc" if kind == "gtc" else "day", client_order_id=f"{name}-{trade.date()}-{kind}-{s.replace('/', '')}-{int(time.time())}"))
         except RuntimeError as e:
             print("  NOT SENT", s, "|", e)
             missed.append(s)
@@ -195,10 +204,10 @@ def run(go=False, now=None, api=api, p=None, auctions=None):
         ends = spy.groupby(spy.index.to_period("M")).last().tail(10)
         gap = ends.iloc[-1] / ends.mean() - 1
         print(f"SPY is {gap:+.1%} from its 10-month average." + (" That is close, so run this again in the last hour before the close." if abs(gap) < .02 and not w.loc[after].MUNI else ""))
-    missed = send(api, todo, "P1", trade, "cls", go, now)
+    missed = send(api, todo, "P1", trade, "close", go, now, cal[trade])
     for a, b in zip(cal.index[:-1], cal.index[1:]):
         if a > trade and (a.month != b.month or (w.loc[a] != w.loc[b]).any()):
-            print(f"Next run: for the close of {a.date()}, from 19:00 the evening before until 15 minutes before the close (New York time). An auction date announced later can bring this forward.")
+            print(f"Next run: 20 minutes before the close of {a.date()}. An auction date announced later can bring this forward.")
             break
     return todo, missed
 
@@ -208,7 +217,17 @@ def main(run, status):
     if word not in ("", "go", "status"):
         raise SystemExit("Use it with nothing, `go` or `status`")
     try:
-        missed = status() and [] if word == "status" else run(go=word == "go")[1]
+        while True:
+            try:
+                missed = status() and [] if word == "status" else run(go=word == "go")[1]
+                break
+            except Wait as w:
+                left = (w.until - pd.Timestamp.now("America/New_York")).total_seconds()
+                if not os.environ.get("GITHUB_ACTIONS"):
+                    raise SystemExit(print(f"Nothing sent yet. Run it again at {w.until:%H:%M} New York time."))
+                time.sleep(max(1, min(left, LONGEST)))
+                if left > LONGEST:
+                    raise SystemExit(print("Still waiting for the close, so a new run takes over."))
     except TooLate as e:
         raise SystemExit(print(e))
     if missed:

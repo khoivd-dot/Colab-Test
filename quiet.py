@@ -6,6 +6,7 @@ Balances, holdings, orders and Alpaca's own error texts never get through. To se
   python quiet.py fills.py look                     did the latest orders of the account fill
   python quiet.py trades.py look | go | limits      limits fails if a rule has fallen past its limit or could not be checked, so GitHub sends an email
 """
+import os
 import re
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import sys
 DAY = r"\d{4}-\d\d-\d\d"
 SAFE = re.compile("|".join([
     r"The secret (?:ALPACA_KEY|ALPACA_SECRET) is not set", "These keys belong to the other paper account", "This account also holds",
-    "Too late for today's close", "there is no opening auction to send to", f"prices up to {DAY}", f"bar of {DAY}", f"orders? for the (?:open|close) of {DAY}",
+    "Too late for today's close", "Still waiting for the close", "there is no opening auction to send to", f"prices up to {DAY}", f"bar of {DAY}", f"orders? for the (?:open|close) of {DAY}",
     f"Prices stop at {DAY}", f"Auction dates stop at {DAY}", "Not enough price history", "bond funds can be traded, so nothing was worked out", "No price for",
     "These orders are already in", "No orders waiting", "Nothing sent yet", "Nothing sent", "Earlier orders are still being cancelled",
     "orders sent to the paper account", "NOT SENT", "PAST ITS LIMIT", "No filled orders yet",
@@ -34,5 +35,8 @@ if __name__ == "__main__":
     r = subprocess.run([sys.executable, script] + dict(look=[], go=["go"], limits=["status"], fills=["status"])[word], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     found = phrases(r.stdout)
     print("\n".join(found) or "Done.")
+    if "Still waiting for the close" in found and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:                         # the workflow then starts a new run, which waits on
+            f.write("again=true\n")
     print("finished normally" if r.returncode == 0 else "stopped early")
     raise SystemExit(r.returncode or word == "limits" and "PAST ITS LIMIT" in found)

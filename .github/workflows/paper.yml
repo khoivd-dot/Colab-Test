@@ -1,15 +1,15 @@
 # Runs the paper portfolio on the Alpaca PAPER account. Pretend money only: paper.py knows no other address.
-# Three tries per trading day, two of them the evening before, because GitHub has started up to 10 hours late. A repeat changes nothing if the orders are already in.
+# Three tries per trading day, all early, because GitHub has started up to 10 hours late. If there is something to trade, the run waits until 20 minutes before the close.
 # To stop it: Actions > Paper portfolio > ... > Disable workflow. A failed run sends an email.
 name: Paper portfolio
 
 on:
-  schedule:                    # New York time, summer and winter. Alpaca takes orders for the next close from 19:00
-    - cron: "17 20 * * 0-4"    # the evening before, Sunday to Thursday
+  schedule:                    # New York time, summer and winter
+    - cron: "17 0 * * 1-5"
       timezone: "America/New_York"
-    - cron: "7 22 * * 0-4"
+    - cron: "7 3 * * 1-5"
       timezone: "America/New_York"
-    - cron: "37 11 * * 1-5"    # the day itself, in time for days that close at 13:00 if GitHub is punctual
+    - cron: "17 6 * * 1-5"
       timezone: "America/New_York"
   workflow_dispatch:
     inputs:
@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: write               # to start the run that goes on waiting
 
 concurrency:
   group: paper-portfolio
@@ -28,7 +29,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 330
     env:
       ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
       ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
@@ -42,8 +43,14 @@ jobs:
         run: echo "::warning::Nothing done. Add the secrets ALPACA_KEY and ALPACA_SECRET first."
       - run: pip install -q -r requirements.txt
       - name: Orders
+        id: orders
         if: env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
         run: python quiet.py paper.py "$WHAT"
+      - name: Take over
+        if: steps.orders.outputs.again == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run paper.yml --ref main -f what=go
       - name: Latest orders
         if: always() && env.ALPACA_KEY != '' && env.ALPACA_SECRET != ''
         run: python quiet.py fills.py look
