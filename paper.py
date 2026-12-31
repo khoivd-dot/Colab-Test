@@ -216,6 +216,7 @@ def main(run, status):
     word = sys.argv[1] if len(sys.argv) > 1 else ""
     if word not in ("", "go", "status"):
         raise SystemExit("Use it with nothing, `go` or `status`")
+    tries = 5                                                                     # so that one lost connection near the close does not cost the day
     try:
         while True:
             try:
@@ -228,6 +229,12 @@ def main(run, status):
                 time.sleep(max(1, min(left, LONGEST)))
                 if left > LONGEST:
                     raise SystemExit(print("Still waiting for the close, so a new run takes over."))
+            except requests.RequestException as e:                                # run() looks at orders and holdings afresh, so nothing is sent twice
+                tries -= 1
+                if not tries:
+                    raise
+                print(f"{type(e).__name__}, trying again")
+                time.sleep(30)
     except TooLate as e:
         raise SystemExit(print(e))
     if missed:
